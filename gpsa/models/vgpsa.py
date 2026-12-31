@@ -36,7 +36,7 @@ class VariationalGPSA(GPSA):
             data_dict,
             data_init=True,
             n_spatial_dims=2,
-            n_noise_variance_params=2,
+            n_noise_variance_params=n_noise_variance_params,
             kernel_func_warp=kernel_func_warp,
             kernel_func_data=kernel_func_data,
             mean_penalty_param=mean_penalty_param,
@@ -330,13 +330,16 @@ class VariationalGPSA(GPSA):
                 self.curr_Omega_tril_list,
             )
 
-            # Sample
+            # Covariance rows are ordered by dimension, then by view, as in loss_fn.
+            marginal_variance = Sigma_tilde[vv :: self.n_views].t()
+            valid = torch.isfinite(marginal_variance) & (marginal_variance > 0)
+            if not valid.all():
+                raise ValueError(
+                    "GPSA warp marginal variances must be finite and positive"
+                )
+
             G_marginal_dist = torch.distributions.Normal(
-                mu_tilde[vv],
-                Sigma_tilde[
-                    vv * self.n_spatial_dims : vv * self.n_spatial_dims
-                    + self.n_spatial_dims
-                ].t(),
+                mu_tilde[vv], torch.sqrt(marginal_variance)
             )
 
             for mm, mod in enumerate(self.modality_names):
@@ -490,6 +493,11 @@ class VariationalGPSA(GPSA):
 
     def loss_fn(self, data_dict, F_samples):
         # This computes the the negative (approximate) ELBO
+        if self.n_noise_variance_params < self.n_modalities:
+            raise ValueError(
+                "The likelihood requires at least one noise parameter per modality. "
+                "Increase n_noise_variance_params."
+            )
 
         # Running sum for KL terms
         KL_div = 0
